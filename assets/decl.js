@@ -12,7 +12,20 @@
   function draftKey(id) { return 'ns-dc-draft-' + id; }
   function loadDraft(id) { try { return JSON.parse(localStorage.getItem(draftKey(id)) || '{}'); } catch (e) { return {}; } }
   function saveDraft() { try { localStorage.setItem(draftKey(cur), JSON.stringify(vals)); localStorage.setItem('ns-dc-last', cur); } catch (e) {} }
-  function addrOf(p) { return [p.addr || p.address, p.city, p.state && (typeof p.state === 'string' && p.state.length > 2 ? p.state : ''), p.pin].filter(Boolean).join(', '); }
+  /* the state too (Form 127 Note 2 asks for it): a saved record keeps a state name or its GST code ('03') */
+  function stateOf(p) { var st = p.state || (p.gstin && String(p.gstin).slice(0, 2)); if (!st) return ''; st = String(st); return st.length > 2 ? st : (NS.stateName ? NS.stateName(st.length === 1 ? '0' + st : st) : ''); }
+  function addrOf(p) { var a = s0(p.addr || p.address), st = stateOf(p); return [a, p.city && a.indexOf(p.city) < 0 ? p.city : '', st && a.toLowerCase().indexOf(st.toLowerCase()) < 0 ? st : '', p.pin && a.indexOf(p.pin) < 0 ? p.pin : ''].filter(Boolean).join(', '); }
+  function s0(x) { return String(x == null ? '' : x).trim(); }
+  /* the 4th letter of a PAN tells the kind of holder (Form 127 Part B row 5, Note 3) */
+  function panStatus(pan) { return ({ P: 'Individual', H: 'Hindu undivided family', C: 'Company', F: 'Firm', A: 'Association of persons', B: 'Body of individuals', L: 'Local authority', J: 'Artificial juridical person', G: 'Government', T: 'Trust' })[String(pan).toUpperCase().charAt(3)] || ''; }
+  /* print: Part B starts a new page (each copy = Part A on page 1, Part B and the annexure on page 2) and page 2 is set a little tighter */
+  (function () {
+    if (document.getElementById('dc-print-css')) return;
+    var st = document.createElement('style'); st.id = 'dc-print-css';
+    st.textContent = '.dc-brk{height:0;margin:14px 0 0;border-top:1px dashed #bbb}' +
+      '@media print{.dc-brk{break-before:page;page-break-before:always;border:0;margin:0}.dc-off .dc-sign{margin-top:14px;break-inside:avoid;page-break-inside:avoid}.dc-off .of-grid tr{break-inside:avoid}.dc-off .dc-line{margin:18px 0 3px}.dc-off .of-notes{font-size:.84em}.dc-off .of-notes li{margin:0 0 1px}.dc-off .of-part{margin-top:6px}.dc-off .of-rows td{padding:3px 6px}}';
+    document.head.appendChild(st);
+  })();
 
   function fieldHtml(f) {
     var v = vals[f.k] == null ? '' : vals[f.k], id = 'dc-f-' + f.k, c = f.type === 'num' ? ' inputmode="decimal"' : '';
@@ -28,7 +41,11 @@
   }
   function drawForm() {
     var f = D.forms[cur];
-    $('#dc-fields').innerHTML = f.fields.map(fieldHtml).join('') + (f.nodate ? '' : fieldHtml(D.PL) + fieldHtml(D.DT));
+    var sp0 = true, parties = saved.filter(function (p) { return p._kind === 'party'; });
+    $('#dc-fields').innerHTML = f.fields.map(function (fl) {
+      var pre = '';
+      if (fl.sp && sp0) { sp0 = false; if (parties.length) pre = '<div class="f wide"><label for="dc-sfrom">' + esc(t('dc.sfrom')) + '</label><select id="dc-sfrom"><option value=""></option>' + parties.map(function (p, i) { return '<option value="' + i + '">' + esc(p.name || p.legal) + '</option>'; }).join('') + '</select></div>'; }
+      return pre + fieldHtml(fl); }).join('') + (f.nodate ? '' : fieldHtml(D.PL) + fieldHtml(D.DT));
     $('#dc-law').textContent = f.law;
     sheet();
   }
@@ -47,6 +64,7 @@
       if (b.t === 'text') return b.paras.map(function (p) { return '<p>' + nl(p) + '</p>'; }).join('');
       if (b.t === 'decl') return '<div class="of-decl">' + (b.h ? '<h4>' + esc(b.h) + '</h4>' : '') + b.paras.map(function (p) { return '<p>' + nl(p) + '</p>'; }).join('') + '</div>';
       if (b.t === 'sign') return '<div class="dc-sign"><div>' + b.left.map(function (x) { return '<p>' + esc(x) + '</p>'; }).join('') + '</div><div class="dc-sg"><p class="dc-line"></p>' + b.right.map(function (x) { return '<p>' + esc(x) + '</p>'; }).join('') + '</div></div>';
+      if (b.t === 'brk') return '<div class="dc-brk" aria-hidden="true"></div>';
       if (b.t === 'notes') return '<div class="of-notes"><p><b>Notes:</b></p><ol>' + b.items.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol></div>';
       return '';
     }
@@ -90,6 +108,13 @@
       vals[k] = a.join(String.fromCharCode(10)); sheet(); saveDraft();
     }
     $('#dc-fields').addEventListener('input', function (e) { var k = e.target.dataset.k; if (!k) return; if (e.target.dataset.r != null) return setCell(e.target); vals[k] = e.target.value; sheet(); saveDraft(); });
+    $('#dc-fields').addEventListener('change', function (e) {
+      if (e.target.id !== 'dc-sfrom') return;
+      var p = saved.filter(function (x) { return x._kind === 'party'; })[+e.target.value]; if (!p) return;
+      var src = { name: p.legal || p.name || p.trade, addr: addrOf(p), pan: p.pan || (p.gstin && String(p.gstin).slice(2, 12)) || '', tan: p.tan || '', status: p.status || panStatus(p.pan || (p.gstin && String(p.gstin).slice(2, 12)) || ''), email: p.email || '', phone: p.phone || p.mobile || '' };
+      D.forms[cur].fields.forEach(function (fl) { if (fl.sp && src[fl.sp]) vals[fl.k] = src[fl.sp]; });
+      drawForm(); saveDraft();
+    });
     $('#dc-fields').addEventListener('change', function (e) { var k = e.target.dataset.k; if (!k || e.target.dataset.r != null) return; vals[k] = e.target.value; sheet(); saveDraft(); });
     /* makers-better (27 Nov 2026): the same bottom bar as the other makers on phones and tablets: Preview, Print / PDF, Share as PDF */
     (function () {
@@ -118,7 +143,8 @@
     });
     function s(x) { return String(x == null ? '' : x).trim(); }
     NSStore.ready().then(function () { return Promise.all([NSStore.list('biz'), NSStore.list('party')]); }).then(function (r) {
-      saved = (r[0] || []).concat(r[1] || []).filter(function (p) { return p && (p.name || p.legal); });
+      saved = (r[0] || []).map(function (p) { return Object.assign({ _kind: 'biz' }, p); }).concat((r[1] || []).map(function (p) { return Object.assign({ _kind: 'party' }, p); })).filter(function (p) { return p && (p.name || p.legal); });
+      if (D.forms[cur].fields.some(function (fl) { return fl.sp; })) drawForm();
       $('#dc-from').innerHTML = '<option value="">' + esc(t('dc.from')) + '</option>' + saved.map(function (p, i) { return '<option value="' + i + '">' + esc(p.name || p.legal) + '</option>'; }).join('');
       $('#dc-fromw').hidden = !saved.length;
     }, function () {});

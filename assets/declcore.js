@@ -51,6 +51,12 @@
   function box(on, label) { return (on ? '☑ ' : '☐ ') + label; }
   function join() { return Array.prototype.slice.call(arguments).filter(function (x) { return s(x); }).join(', '); }
   function dots(x, n) { return s(x) || new Array(n || 14).join('.'); }
+  /* +91 for an Indian 10-digit number (Form 127: Contact number (Country Code, Number)) */
+  function phoneCC(x) { var t = s(x), d = t.replace(/[^0-9]/g, ''); if (!t || /^\+/.test(t)) return t; if (d.length === 12 && /^91/.test(d)) return '+91 ' + d.slice(2); if (d.length === 11 && d[0] === '0') d = d.slice(1); return d.length === 10 ? '+91 ' + d : t; }
+  /* an Indian address names the country (Note 2: Country/Region) */
+  function withCountry(a) { var t = s(a); return t && !/\bindia\b/i.test(t) ? t.replace(/[,\s]+$/, '') + ', India' : t; }
+  /* one Indian format for an amount typed as a plain number (1035434 -> 10,35,434.00); words or ranges stay as typed */
+  function amtFmt(x) { var t = s(x); return /^[0-9,]+(\.[0-9]+)?$/.test(t) ? inr(nn(t)) : t; }
   var TAXYEAR = fld('fy', 'Tax year', { ph: '2026-27', req: 1, def: 'fy' });
   var EMAIL = fld('email', 'Email id', { me: 'email' }), PHONE = fld('phone', 'Contact number (with country code)', { me: 'phone' });
   var RESID = fld('resid', 'Residential status', { type: 'select', opts: [['Resident', 'Resident'], ['Non-resident', 'Non-resident'], ['Resident but not ordinarily resident', 'Resident but not ordinarily resident']] });
@@ -75,34 +81,44 @@
       fld('use', 'Purpose of utilization of goods', { type: 'select', opts: [['mfg', 'Manufacturing, processing, production of articles or things'], ['power', 'Generation of power']], req: 1 }),
       fld('amt', 'Estimated amount of payment for which no collection of tax is asked (₹)', { type: 'num', req: 1 }),
       fld('bills', 'Bills covered (optional, one on each line: bill no. | date | amount). Leave the amount above empty and it becomes their total; the bills print as an annexure', { type: 'area', ph: 'INV-101 | 05-11-2026 | 250000' }),
+      fld('sign', 'Name of the person signing (for a firm or company: the partner or director, in full)', { me: 'signer', ph: 'for example: Rakesh Kumar Sharma' }),
       fld('cap', 'Capacity in which you sign (for example proprietor, partner, director)', { me: 'cap' }),
-      fld('seller', 'Seller (Part B, optional): name', {}), fld('saddr', 'Seller: address', { type: 'area' }), fld('span', 'Seller: PAN', { pan: 1 }), fld('stan', 'Seller: TAN', { tan: 1 })],
+      fld('ppan', 'PAN of the person signing (leave empty to print the buyer\'s PAN)', { pan: 1, me: 'signpan' }),
+      /* Part B is the seller's; fill what you know, the rest prints as writing lines for the seller (owner 7 Dec 2026) */
+      fld('seller', 'Seller (Part B, optional): name', { sp: 'name' }), fld('saddr', 'Seller: address', { type: 'area', sp: 'addr' }), fld('span', 'Seller: PAN', { pan: 1, sp: 'pan' }), fld('stan', 'Seller: TAN', { tan: 1, sp: 'tan' }),
+      fld('sstat', 'Seller: status', { type: 'select', opts: statusOpts(), sp: 'status' }), fld('semail', 'Seller: email id', { sp: 'email' }), fld('sphone', 'Seller: contact number', { sp: 'phone' }),
+      fld('sfdate', 'Date on which the declaration is furnished to the seller', { type: 'date' }), fld('srdate', 'Date of debit or receipt of the amount payable by the buyer', { type: 'date' }),
+      fld('scit', 'Forwarded to the Chief Commissioner or Commissioner of Income-tax (seller\'s jurisdiction)', {}),
+      fld('sperson', 'Seller: name of the person responsible for collecting tax', {}), fld('sppan', 'That person\'s PAN', { pan: 1 }), fld('sdesg', 'That person\'s designation', { ph: 'for example: Proprietor, Partner, Accountant' }),
+      fld('splace', 'Seller: place', {}), fld('sdate', 'Seller: date of signing', { type: 'date' })],
     body: function (v) {
       var use = v.use === 'power' ? 'Generation of power' : 'Manufacturing, processing, production of articles or things';
       var goods = v.goods ? goodsName(v.goods) + ' (Table Sl. No. ' + goodsSl(v.goods).replace('Sl. ', '') + ')' : '';
       /* owner 22 Nov: some buyers list their bills (no., date, amount) instead of one estimated amount: an annexure, and row 10 = their total */
       var bl = billsOf(v.bills), btot = bl.length ? inr(bl.reduce(function (a, r) { return a + nn(r[2]); }, 0)) : '';
       if (bl.length && !s(v.amt)) v.amt = btot;
-      var amt10 = s(v.amt) + (bl.length ? ' (' + bl.length + (bl.length === 1 ? ' bill' : ' bills') + ' listed in the annexure)' : '');
-      var annex = bl.length ? [part('Annexure to Form No. 127', 'Bills covered by this declaration (Sl. No. 10 of Part A)'),
+      var amt10 = amtFmt(v.amt) + (bl.length ? ' (' + bl.length + (bl.length === 1 ? ' bill' : ' bills') + ' listed in the annexure)' : '');
+      /* 1 bill fits under Part B on page 2; a list of bills gets its own page (no signature left alone on a page) */
+      var annex = bl.length ? (bl.length > 1 ? [{ t: 'brk' }] : []).concat([part('Annexure to Form No. 127', 'Bills covered by this declaration (Sl. No. 10 of Part A)'),
         grid(['Sl. No.', 'Bill No.', 'Bill date', 'Amount (₹)'], bl.map(function (r, i) { return [String(i + 1) + '.', r[0], r[1], inr(nn(r[2]))]; }).concat([['', 'Total', '', btot]])),
-        sign(['Place: ' + s(v.place), 'Date: ' + dmy(v.date)], ['Signature of the declarant:', 'Name: ' + s(v.sign || v.name)])] : [];
+        sign(['Place: ' + s(v.place), 'Date: ' + dmy(v.date)], ['Signature of the declarant:', 'Name: ' + dots(v.sign, 24)])]) : [];
       return { blocks: [head('FORM NO. 127', '[See rule 212]', 'Declaration under section 394(2) to be made by a buyer for obtaining goods without collection of tax'),
         part('Part A: Particulars of the Buyer'),
-        rows([['1.', 'Name (refer Note 1)', v.name], ['2.', 'Address (refer Note 2)', v.addr], ['3.', 'Permanent Account Number', up(v.pan)], ['4.', 'Residential Status (refer Note 3)', v.resid], ['5.', 'Email id', v.email], ['6.', 'Contact number (Country Code, Number)', v.phone], ['7.', 'Nature of Business/Occupation', v.biz],
+        rows([['1.', 'Name (refer Note 1)', v.name], ['2.', 'Address (refer Note 2)', withCountry(v.addr)], ['3.', 'Permanent Account Number', up(v.pan)], ['4.', 'Residential Status (refer Note 3)', v.resid], ['5.', 'Email id', v.email], ['6.', 'Contact number (Country Code, Number)', phoneCC(v.phone)], ['7.', 'Nature of Business/Occupation', v.biz],
           ['8.', 'Nature of goods [referred to in sub-section 1 of Section 394] [Table Sl. No. 1 to 5]', goods], ['9.', 'Purpose of utilization of goods (select one)', box(v.use !== 'power' && !!v.use, 'Manufacturing, processing, production of articles or things') + '\n' + box(v.use === 'power', 'Generation of power')],
           ['10.', 'Estimated amount of payment for which declaration is being made for no collection of tax', amt10]]),
-        decl('Declaration', ['I ' + dots(v.sign || v.name, 20) + ' (name of the declarant) having Permanent Account Number ' + dots(up(v.pan), 12) + ' in my capacity as ' + dots(v.cap, 12) + ' (designation) of ' + dots(v.name, 14) + ' (name of the buyer) do hereby declare that to the best of my knowledge and belief what is stated above is correct, complete and is truly stated.',
+        decl('Declaration', ['I ' + dots(v.sign, 24) + ' (name of the declarant) having Permanent Account Number ' + dots(up(v.ppan) || up(v.pan), 12) + ' in my capacity as ' + dots(v.cap, 12) + ' (designation) of ' + dots(v.name, 14) + ' (name of the buyer) do hereby declare that to the best of my knowledge and belief what is stated above is correct, complete and is truly stated.',
           'I declare that the goods referred to in Column No. 8 shall not be used for trading purposes.', 'I also declare that I am resident in India within the meaning of section 6.']),
-        sign(['Place: ' + s(v.place), 'Date: ' + dmy(v.date)], ['**Signature of the declarant:', 'Name: ' + s(v.sign || v.name)]),
+        sign(['Place: ' + s(v.place), 'Date: ' + dmy(v.date)], ['**Signature of the declarant:', 'Name: ' + dots(v.sign, 24) + (s(v.sign) && s(v.cap) ? ', ' + s(v.cap) + (s(v.name) && s(v.sign) !== s(v.name) ? ' of ' + s(v.name) : '') : '')]),
         text(['** Indicate the capacity in which the declaration is furnished on behalf of a HUF, AOP, firm, company, etc.']),
         notes([N_NAME, N_ADDR, N_RES, N_AMT]),
+        { t: 'brk' },
         part('Part B: Particulars of the seller', '[For use by the person to whom the declaration is furnished]'),
-        rows([['1.', 'Name (refer Note 1)', v.seller], ['2.', 'Address (refer Note 2)', v.saddr], ['3.', 'Permanent Account Number', up(v.span)], ['4.', 'Tax Deduction and Collection Account Number', up(v.stan)], ['5.', 'Status (refer Note 3)', ''], ['6.', 'Email id', ''], ['7.', 'Contact number (Country Code, Number)', ''],
-          ['8.', 'Date on which declaration is furnished (dd/mm/yyyy)', ''], ['9.', 'Date of debit or receipt of the amount payable by the buyer (dd/mm/yyyy)', ''], ['10.', 'Estimated amount of payment for which declaration is being made for no collection of tax ( as per Sl. No. 10 of Part A)', amt10]]),
-        text(['Forwarded to the Chief Commissioner or Commissioner of Income-tax ' + dots('', 30)]),
-        decl('Declaration', ['I ' + dots('', 24) + ' (name of the person responsible for collecting tax) having Permanent Account Number ' + dots('', 12) + ' in my capacity as ' + dots('', 10) + ' (designation) of ' + dots(v.seller, 14) + ' (name of the seller) do hereby declare that to the best of my knowledge and belief what is stated above is correct, complete and is truly stated.']),
-        sign(['Place: ' + dots('', 12), 'Date: ' + dots('', 12)], ['Signature of the person responsible for collecting tax', 'Name:', 'Designation:']),
+        rows([['1.', 'Name (refer Note 1)', v.seller], ['2.', 'Address (refer Note 2)', withCountry(v.saddr)], ['3.', 'Permanent Account Number', up(v.span)], ['4.', 'Tax Deduction and Collection Account Number', up(v.stan)], ['5.', 'Status (refer Note 3)', v.sstat], ['6.', 'Email id', v.semail], ['7.', 'Contact number (Country Code, Number)', phoneCC(v.sphone)],
+          ['8.', 'Date on which declaration is furnished (dd/mm/yyyy)', dmy(v.sfdate).replace(/-/g, '/')], ['9.', 'Date of debit or receipt of the amount payable by the buyer (dd/mm/yyyy)', dmy(v.srdate).replace(/-/g, '/')], ['10.', 'Estimated amount of payment for which declaration is being made for no collection of tax ( as per Sl. No. 10 of Part A)', amt10]]),
+        text(['Forwarded to the Chief Commissioner or Commissioner of Income-tax ' + dots(v.scit, 30)]),
+        decl('Declaration', ['I ' + dots(v.sperson, 24) + ' (name of the person responsible for collecting tax) having Permanent Account Number ' + dots(up(v.sppan), 12) + ' in my capacity as ' + dots(v.sdesg, 12) + ' (designation) of ' + dots(v.seller, 14) + ' (name of the seller) do hereby declare that to the best of my knowledge and belief what is stated above is correct, complete and is truly stated.']),
+        sign(['Place: ' + dots(v.splace, 12), 'Date: ' + dots(dmy(v.sdate), 12)], ['Signature of the person responsible for collecting tax', 'Name: ' + dots(v.sperson, 24), 'Designation: ' + dots(v.sdesg, 18)]),
         notes([N_NAME, N_ADDR, N_STAT, 'The declaration should be furnished in duplicate.', 'Before signing the verification, the declarant should satisfy himself that the information furnished in the declaration is true, correct and complete in all respects. Any person making a false statement in the declaration shall be liable to prosecution under section 482.', N_PRE, N_AMT])].concat(annex) };
     } });
 
@@ -497,6 +513,8 @@
       }
     });
     if (f.id === 'transporter' && +v.n > 10) out.push({ k: 'n', why: 'ten' });
+    if (f.id === 'f127' && !s(v.sign)) out.push({ k: 'sign', why: 'signer' });
+    if (f.id === 'f127' && s(v.phone) && phoneCC(v.phone) === s(v.phone) && !/^\+/.test(s(v.phone))) out.push({ k: 'phone', why: 'phone' });
     if (f.id === 'f127' && s(v.bills)) {
       var bb = billsOf(v.bills), bt = bb.reduce(function (a, r) { return a + nn(r[2]); }, 0);
       if (bb.some(function (r) { return !(nn(r[2]) > 0); })) out.push({ k: 'bills', why: 'billamt' });
